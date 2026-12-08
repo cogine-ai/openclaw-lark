@@ -284,6 +284,7 @@ export interface MessageContext {
 
   // Message content
   content: string;
+  commandText?: string;
   contentType: string;
 
   /** Media resource descriptors extracted during parsing. */

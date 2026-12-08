@@ -16,8 +16,12 @@ const doubles = vi.hoisted(() => ({
   save: vi.fn(),
   cardUpdate: vi.fn(),
   createCard: vi.fn(),
+  resolveConfig: vi.fn((cfg: unknown) => cfg),
 }));
-vi.mock('../src/core/lark-client', () => ({ LarkClient: { fromAccount: () => ({ sdk: {} }) } }));
+vi.mock('../src/core/lark-client', () => ({
+  LarkClient: { fromAccount: () => ({ sdk: {} }) },
+  getResolvedConfig: doubles.resolveConfig,
+}));
 vi.mock('../src/core/owner-policy', () => ({
   assertOwnerAccessStrict: vi.fn().mockResolvedValue(undefined),
   OwnerAccessDeniedError: class extends Error {},
@@ -79,6 +83,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  doubles.resolveConfig.mockImplementation((cfg) => cfg);
   _resetShutdownHooks();
   doubles.cardUpdate.mockResolvedValue(undefined);
   doubles.createCard.mockImplementation(async () => `fixture-card-${doubles.createCard.mock.calls.length}`);
@@ -278,6 +283,32 @@ function authorizationParams(messageId: string): ExecuteAuthorizeParams {
     },
   } as ExecuteAuthorizeParams;
 }
+
+describe('UAT policy at OAuth entry and completion', () => {
+  it('rejects a request that contains only blocked scopes before creating an authorization card', async () => {
+    const params = authorizationParams('fixture-blocked-scope');
+    params.account.config = {
+      allowFrom: undefined,
+      groupAllowFrom: undefined,
+      uat: { blockedScopes: [params.scope] },
+    };
+    await expect(executeAuthorize(params)).resolves.toMatchObject({ details: { error: 'uat_scope_blocked' } });
+    expect(doubles.createCard).not.toHaveBeenCalled();
+  });
+
+  it('does not save a pending grant or continue if the live account disables UAT', async () => {
+    const h = installBoundaryHarness();
+    const params = authorizationParams('fixture-uat-disabled');
+    await startInClosedToolScope(params);
+    doubles.resolveConfig.mockReturnValue({ channels: { feishu: { uat: { enabled: false } } } });
+    h.polls[0].release(successfulPoll());
+    h.identity.resolve(h.validIdentity);
+    await vi.waitFor(() => expect(doubles.cardUpdate).toHaveBeenCalledOnce());
+    await flushContinuations();
+    expect(doubles.save).not.toHaveBeenCalled();
+    expect(h.completed).not.toHaveBeenCalled();
+  });
+});
 
 async function startInClosedToolScope(params: ExecuteAuthorizeParams) {
   const scope = new AsyncWorkScope();

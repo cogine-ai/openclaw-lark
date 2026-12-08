@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.10.10-cogine.7
+
+- Use sender-authored text for Feishu command handling while retaining mention labels in the agent view.
+- Apply configured user-token policy to Feishu tools, refreshes and authorization. Keep revocation available.
+- Admit follow-ups once Core accepts a turn. Keep native topics and chat-ID-addressed direct messages on their existing sessions.
+- Keep retained answers single in streaming cards and show the active fallback model in the footer.
+
 ## 2026.10.10-cogine.6
 
 - Render typed callback buttons in Feishu message sends. Route clicks to the original conversation with the clicker's identity and deliver the callback value as data.

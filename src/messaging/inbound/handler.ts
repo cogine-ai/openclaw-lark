@@ -76,6 +76,7 @@ export async function handleFeishuMessage(params: {
   cardActionGate?: boolean;
   /** When true, skip the typing indicator for this dispatch (e.g. reactions). */
   skipTyping?: boolean;
+  releaseAdmission?: () => void;
 }): Promise<void> {
   const {
     cfg,
@@ -88,6 +89,7 @@ export async function handleFeishuMessage(params: {
     forceMention,
     cardActionGate,
     skipTyping,
+    releaseAdmission,
   } = params;
 
   // 1. Account resolution
@@ -267,7 +269,7 @@ export async function handleFeishuMessage(params: {
   })();
 
   const { commandAuthorized } = await resolveSenderCommandAuthorizationCompat({
-    rawBody: ctx.content,
+    rawBody: ctx.commandText ?? ctx.content,
     cfg: accountScopedCfg,
     isGroup,
     dmPolicy,
@@ -366,6 +368,7 @@ export async function handleFeishuMessage(params: {
       defaultGroupConfig,
       skipTyping,
       botOpenId,
+      releaseAdmission,
     });
   } catch (err) {
     error(`feishu[${account.accountId}]: failed to dispatch message: ${String(err)}`);

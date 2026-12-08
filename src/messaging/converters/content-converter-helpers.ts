@@ -87,3 +87,10 @@ export function resolveMentions(text: string, ctx: ConvertContext): string {
   }
   return result;
 }
+
+/** Remove transport-native mention tokens before command parsing. */
+export function projectCommandText(text: string, ctx: ConvertContext): string {
+  const keys = [...ctx.mentions.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (keys.length === 0) return text.trim();
+  return text.replace(new RegExp(keys.map(escapeRegExp).join('|'), 'g'), ' ').trim();
+}

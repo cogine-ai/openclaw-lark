@@ -13,6 +13,7 @@ import type { OpenClawConfig } from 'openclaw/plugin-sdk/core';
 import type { ReplyDispatcher } from 'openclaw/plugin-sdk/reply-runtime';
 import type { FeishuFooterConfig } from '../core/types';
 import type { ToolUseDisplayConfig } from './tool-use-config';
+import type { ToolUseTraceRun } from './tool-use-trace-store';
 
 // ---------------------------------------------------------------------------
 // CardPhase — explicit state machine replacing boolean flags
@@ -119,6 +120,7 @@ export const EMPTY_REPLY_FALLBACK_TEXT = 'Done.';
 // ---------------------------------------------------------------------------
 
 export interface CreateFeishuReplyDispatcherParams {
+  getToolUseTrace?: () => ToolUseTraceRun | undefined;
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
@@ -177,5 +179,6 @@ export interface StreamingCardDeps {
   replyToMessageId: string | undefined;
   replyInThread: boolean | undefined;
   toolUseDisplay: ToolUseDisplayConfig;
+  getToolUseTrace?: () => ToolUseTraceRun | undefined;
   resolvedFooter: Required<FeishuFooterConfig>;
 }

@@ -87,6 +87,8 @@ export interface ConvertContext {
 export interface ConvertResult {
   /** AI-friendly formatted text. */
   content: string;
+  /** Sender text for command handling, before display names or local media are inserted. */
+  commandText?: string;
   /** Resource descriptors (images, files, audio, video, stickers). */
   resources: ResourceDescriptor[];
 }

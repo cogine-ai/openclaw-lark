@@ -120,7 +120,11 @@ export async function parseMessageEvent(
     batchResolveNames,
     stripBotMentions: true,
   };
-  const { content, resources } = await convertMessageContent(effectiveContent, event.message.message_type, convertCtx);
+  const { content, resources, commandText = '' } = await convertMessageContent(
+    effectiveContent,
+    event.message.message_type,
+    convertCtx,
+  );
 
   const createTimeStr = event.message.create_time;
   const createTime = createTimeStr ? parseInt(createTimeStr, 10) : undefined;
@@ -134,6 +138,7 @@ export async function parseMessageEvent(
     parentId: event.message.parent_id || undefined,
     threadId: event.message.thread_id || undefined,
     content,
+    commandText,
     contentType: event.message.message_type,
     resources,
     mentions: mentionList,

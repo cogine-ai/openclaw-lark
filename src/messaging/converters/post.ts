@@ -11,7 +11,7 @@
 import { larkLogger } from '../../core/lark-logger';
 import type { ResourceDescriptor } from '../types';
 import type { ContentConverterFn, ConvertContext, PostElement } from './types';
-import { resolveMentions } from './content-converter-helpers';
+import { projectCommandText, resolveMentions } from './content-converter-helpers';
 import { safeParse } from './utils';
 
 const log = larkLogger('converters/post');
@@ -87,11 +87,13 @@ export const convertPost: ContentConverterFn = (raw, ctx) => {
 
   const resources: ResourceDescriptor[] = [];
   const lines: string[] = [];
+  const commandLines: string[] = [];
   const seenFileKeys = new Set<string>();
 
   // Title
   if (parsed.title) {
     lines.push(`**${parsed.title}**`, '');
+    commandLines.push(`**${parsed.title}**`, '');
   }
 
   const v2 = parsed.content_v2;
@@ -108,17 +110,22 @@ export const convertPost: ContentConverterFn = (raw, ctx) => {
     if (!Array.isArray(paragraph)) continue;
 
     let line = '';
+    let commandLine = '';
     for (const el of paragraph) {
-      line += renderElement(el, ctx, resources, seenFileKeys);
+      const rendered = renderElement(el, ctx, resources, seenFileKeys);
+      line += rendered;
+      commandLine += el.tag === 'at' ? ' ' : rendered;
     }
     lines.push(line);
+    commandLines.push(commandLine);
   }
 
   let content = lines.join('\n').trim() || '[rich text message]';
   content = resolveMentions(content, ctx);
   content = capInboundLength(content, resources);
 
-  return { content, resources };
+  const commandText = projectCommandText(commandLines.join('\n'), ctx);
+  return { content, commandText: commandText.length <= MAX_INBOUND_MD_LEN ? commandText : '', resources };
 };
 
 function renderElement(
