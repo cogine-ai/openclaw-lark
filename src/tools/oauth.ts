@@ -644,6 +644,13 @@ export async function executeAuthorize(
 
           const resolved = getResolvedConfig(cfg);
           const currentAccount = resolved === cfg ? account : getLarkAccount(resolved, accountId);
+          if (
+            resolved !== cfg &&
+            (!currentAccount.enabled || currentAccount.appId !== appId || currentAccount.brand !== brand)
+          ) {
+            log.info('Feishu account changed while authorization was pending, discarding the grant');
+            return;
+          }
           const currentPolicy = resolveUatPolicy(currentAccount.config);
           const currentScopes = [...filteredScope.split(/\s+/).filter(Boolean), 'offline_access'];
           if (!currentPolicy.enabled || filterScopesByPolicy(currentPolicy, currentScopes).blocked.length > 0) {

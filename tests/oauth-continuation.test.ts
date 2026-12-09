@@ -300,12 +300,31 @@ describe('UAT policy at OAuth entry and completion', () => {
     const h = installBoundaryHarness();
     const params = authorizationParams('fixture-uat-disabled');
     await startInClosedToolScope(params);
-    doubles.resolveConfig.mockReturnValue({ channels: { feishu: { uat: { enabled: false } } } });
+    doubles.resolveConfig.mockReturnValue({ channels: { feishu: {
+      appId: params.account.appId,
+      appSecret: params.account.appSecret,
+      uat: { enabled: false },
+    } } });
     h.polls[0].release(successfulPoll());
     h.identity.resolve(h.validIdentity);
     await vi.waitFor(() => expect(doubles.cardUpdate).toHaveBeenCalledOnce());
     await flushContinuations();
     expect(doubles.save).not.toHaveBeenCalled();
+    expect(h.completed).not.toHaveBeenCalled();
+  });
+
+  it('drops a pending grant if a different Feishu app is configured before approval', async () => {
+    const h = installBoundaryHarness();
+    await startInClosedToolScope(authorizationParams('fixture-app-replaced'));
+    doubles.resolveConfig.mockReturnValue({ channels: { feishu: {
+      appId: 'fixture-replacement-app',
+      appSecret: 'fixture-not-a-secret',
+    } } });
+    h.polls[0].release(successfulPoll());
+    h.identity.resolve(h.validIdentity);
+    await flushContinuations();
+    expect(doubles.save).not.toHaveBeenCalled();
+    expect(doubles.cardUpdate).not.toHaveBeenCalled();
     expect(h.completed).not.toHaveBeenCalled();
   });
 });

@@ -189,7 +189,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       await typingCallbacks.onReplyStart?.();
     },
 
-    deliver: async (payload: ReplyPayload, meta?: { kind?: string; assistantMessageIndex?: number }) => {
+    deliver: async (payload: ReplyPayload, meta?: { kind?: string }) => {
       log.debug('deliver called', {
         textPreview: payload.text?.slice(0, 100),
         kind: meta?.kind,
@@ -243,7 +243,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             }
             await controller.onDeliver(
               { ...payload, text: controllerText },
-              meta?.kind === 'final' ? meta.assistantMessageIndex : undefined,
+              meta?.kind === 'final',
             );
             return;
           }
@@ -427,7 +427,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       ...(controller
         ? {
             onReasoningStream: (payload: ReplyPayload) => controller.onReasoningStream(payload),
-            onAssistantMessageStart: (index?: number) => controller.onAssistantMessageStart(index),
+            onAssistantMessageStart: () => controller.onAssistantMessageStart(),
             onPartialReply: (payload: ReplyPayload) => controller.onPartialReply(payload),
             onToolStart: (payload: { name?: string; phase?: string }) => controller.onToolStart(payload),
           }

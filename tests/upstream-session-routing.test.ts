@@ -8,6 +8,7 @@ import {
   unregisterActiveDispatcher,
 } from '../src/channel/chat-queue';
 import { getChatInfo } from '../src/core/chat-info-cache';
+import { encodeFeishuRouteTarget } from '../src/core/targets';
 import { getMessageFeishu } from '../src/messaging/shared/message-lookup';
 import { listChatMembersFeishu } from '../src/messaging/outbound/chat-manage';
 import { resolveFeishuOutboundSessionRoute } from '../src/messaging/outbound/session-route';
@@ -40,17 +41,36 @@ describe('Feishu outbound direct session route', () => {
     });
   });
 
-  it('leaves ordinary groups to existing routing', async () => {
+  it('keeps ordinary group sessions and their reply delivery metadata', async () => {
     vi.mocked(getChatInfo).mockResolvedValue({ chatMode: 'group' });
-    await expect(resolveFeishuOutboundSessionRoute({ cfg, agentId: 'main', target: 'oc_group' })).resolves.toBeNull();
+    const target = encodeFeishuRouteTarget({ target: 'chat:oc_group', replyToMessageId: 'om_reply', threadId: 'omt_thread' });
+    await expect(resolveFeishuOutboundSessionRoute({ cfg, agentId: 'main', target })).resolves.toMatchObject({
+      sessionKey: 'agent:main:feishu:group:oc_group',
+      chatType: 'group',
+      to: target,
+      recipientSessionExact: false,
+    });
     expect(listChatMembersFeishu).not.toHaveBeenCalled();
+  });
+
+  it('keeps direct user-addressed sessions without looking up chat membership', async () => {
+    await expect(resolveFeishuOutboundSessionRoute({ cfg, agentId: 'main', target: 'user:ou_member' })).resolves.toMatchObject({
+      sessionKey: 'agent:main:feishu:direct:ou_member',
+      chatType: 'direct',
+      to: 'user:ou_member',
+    });
+    expect(getChatInfo).not.toHaveBeenCalled();
   });
 
   it('only resolves an unambiguous counterpart and rechecks admission after discovery', async () => {
     vi.mocked(getChatInfo).mockResolvedValue({ chatMode: 'p2p' });
     vi.mocked(listChatMembersFeishu).mockResolvedValue({ members: [], hasMore: true });
     const target = { cfg, agentId: 'main', target: 'oc_direct' };
-    await expect(resolveFeishuOutboundSessionRoute(target)).resolves.toBeNull();
+    await expect(resolveFeishuOutboundSessionRoute(target)).resolves.toMatchObject({
+      to: 'chat:oc_direct',
+      peer: { kind: 'direct', id: 'oc_direct' },
+      recipientSessionExact: false,
+    });
 
     vi.mocked(listChatMembersFeishu).mockClear();
     const assertDirectAdapterHandoff = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {

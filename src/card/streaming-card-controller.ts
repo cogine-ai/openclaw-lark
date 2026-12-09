@@ -145,7 +145,8 @@ export class StreamingCardController {
     lastPartialText: '',
     lastFlushedText: '',
   };
-  private readonly assistantPrefixes = new Map<number, string>();
+  private readonly streamedMessages: string[] = [];
+  private sawAssistantMessageStart = false;
 
   private reasoning: ReasoningState = {
     accumulatedReasoningText: '',
@@ -593,7 +594,7 @@ export class StreamingCardController {
    * Accumulates text from the SDK's deliver callbacks to build the
    * authoritative "completedText" for the final card.
    */
-  async onDeliver(payload: ReplyPayload, finalMessageIndex?: number): Promise<void> {
+  async onDeliver(payload: ReplyPayload, isFinal = false): Promise<void> {
     if (!this.shouldProceed('onDeliver')) return;
 
     const text = payload.text ?? '';
@@ -625,10 +626,17 @@ export class StreamingCardController {
     }
     const answerText = split.answerText ?? text;
 
-    // A retained final belongs to the message that produced it, not the latest
-    // continuation. On older hosts, use the original deliver-only behavior.
-    const prefix = this.text.completedText ||
-      (finalMessageIndex !== undefined && !payload.isError ? this.assistantPrefixes.get(finalMessageIndex) : undefined);
+    // Core does not include a message index in the streaming callbacks. Keep
+    // earlier streamed prose when the final matches one visible message exactly.
+    let prefix = this.text.completedText;
+    if (!prefix && isFinal && !payload.isError && this.sawAssistantMessageStart) {
+      const messages = [...this.streamedMessages, this.text.lastPartialText];
+      const normalized = messages.map((message) => message.trim());
+      const match = normalized.indexOf(answerText.trim());
+      if (match > 0 && match === normalized.lastIndexOf(answerText.trim())) {
+        prefix = messages.slice(0, match).join('\n\n');
+      }
+    }
     this.text.completedText = prefix ? `${prefix}\n\n${answerText}` : answerText;
 
     // 没有流式数据时，用 deliver 文本显示在卡片上
@@ -691,9 +699,10 @@ export class StreamingCardController {
     await this.throttledCardUpdate();
   }
 
-  onAssistantMessageStart(messageIndex?: number): void {
-    if (messageIndex === undefined || this.assistantPrefixes.has(messageIndex)) return;
-    this.assistantPrefixes.set(messageIndex, this.text.accumulatedText);
+  onAssistantMessageStart(): void {
+    this.sawAssistantMessageStart = true;
+    if (!this.text.lastPartialText) return;
+    this.streamedMessages.push(this.text.lastPartialText);
     this.text.streamingPrefix = this.text.accumulatedText;
     this.text.lastPartialText = '';
   }
@@ -730,7 +739,7 @@ export class StreamingCardController {
     }
 
     // 检测回复边界：文本长度缩短 → 新回复开始
-    if (this.assistantPrefixes.size === 0 && this.text.lastPartialText && text.length < this.text.lastPartialText.length) {
+    if (!this.sawAssistantMessageStart && this.text.lastPartialText && text.length < this.text.lastPartialText.length) {
       this.text.streamingPrefix += (this.text.streamingPrefix ? '\n\n' : '') + this.text.lastPartialText;
     }
     this.text.lastPartialText = text;
