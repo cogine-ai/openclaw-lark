@@ -71,9 +71,14 @@ beforeEach(() => {
 });
 
 describe('dispatchSystemCommand', () => {
-  it.each(['/new', '/reset'])(
-    'suppresses tool detail deliveries for %s session lifecycle commands',
-    async (command) => {
+  it.each([
+    ['/new', undefined],
+    ['/reset', undefined],
+    ['@Member /new', '/new'],
+    ['@Member /reset', '/reset'],
+  ])(
+    'suppresses tool details for %s',
+    async (content, command) => {
       dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(
         async (params: {
           dispatcherOptions: {
@@ -92,7 +97,7 @@ describe('dispatchSystemCommand', () => {
         },
       );
 
-      await dispatchSystemCommand(createDispatchContext(command), {} as never, 'om_reply_1');
+      await dispatchSystemCommand(createDispatchContext(content), { CommandBody: command } as never, 'om_reply_1');
 
       expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
       expect(sendMessageFeishuMock).toHaveBeenCalledWith(

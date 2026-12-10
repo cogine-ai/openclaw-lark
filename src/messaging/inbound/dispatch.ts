@@ -217,7 +217,7 @@ async function dispatchNormalMessage(
   routing: FeishuReplyRouting,
   chatHistories: Map<string, HistoryEntry[]> | undefined,
   historyKey: string | undefined,
-  historyLimit: number,
+  pendingHistory: HistoryEntry[] | undefined,
   replyToMessageId?: string,
   skillFilter?: string[],
   skipTyping?: boolean,
@@ -289,17 +289,17 @@ async function dispatchNormalMessage(
     if (toolUseDisplay.showToolUse) toolUseTrace = startToolUseTraceRun(effectiveSessionKey);
     else clearToolUseTraceRun(effectiveSessionKey);
   };
-  if (registerActiveDispatcher(queueKey, active, true) || !releaseAdmission) startTrace();
+  const registered = registerActiveDispatcher(queueKey, active, true);
+  if (registered) startTrace();
 
-  let consumedHistory = false;
+  let historyFollowsAdoption = false;
   const clearConsumedHistory = () => {
-    if (consumedHistory || !dc.isGroup || !historyKey || !chatHistories) return;
-    consumedHistory = true;
-    clearHistoryEntriesIfEnabled({ historyMap: chatHistories, historyKey, limit: historyLimit });
-  };
-  const onAdmitted = () => {
-    clearConsumedHistory();
-    releaseAdmission?.();
+    if (!historyKey || !chatHistories || !pendingHistory?.length) return;
+    const current = chatHistories.get(historyKey);
+    if (!current?.length) return;
+    // Later messages may have arrived while Core held the turn in its queue.
+    const consumed = new Set(pendingHistory);
+    chatHistories.set(historyKey, current.filter((entry) => !consumed.has(entry)));
   };
   let settled = false;
 
@@ -328,16 +328,24 @@ async function dispatchNormalMessage(
           replyOptions: {
             ...replyOptions,
             abortSignal: abortController.signal,
-            ...(releaseAdmission && {
+            ...((releaseAdmission || !registered) && {
               turnAdoptionLifecycle: {
                 abortSignal: abortController.signal,
                 onAdopted: () => {
+                  historyFollowsAdoption = true;
+                  clearConsumedHistory();
                   if (settled) return;
                   registerActiveDispatcher(queueKey, active);
                   startTrace();
-                  onAdmitted();
+                  releaseAdmission?.();
                 },
-                onDeferred: onAdmitted,
+                onDeferred: () => {
+                  historyFollowsAdoption = true;
+                  releaseAdmission?.();
+                },
+                onAbandoned: () => {
+                  historyFollowsAdoption = true;
+                },
               },
             }),
             ...(skillFilter ? { skillFilter } : {}),
@@ -349,7 +357,7 @@ async function dispatchNormalMessage(
     markFullyComplete();
     markDispatchIdle();
 
-    clearConsumedHistory();
+    if (!historyFollowsAdoption) clearConsumedHistory();
 
     dc.log(`feishu[${dc.account.accountId}]: dispatch complete (queuedFinal=${queuedFinal}, replies=${counts.final})`);
     log.info(`dispatch complete (replies=${counts.final}, elapsed=${ticketElapsed()}ms)`);
@@ -456,15 +464,15 @@ export async function dispatchToAgent(params: {
   // 7. Build InboundHistory for SDK metadata injection (>= 2026.2.10).
   //    The SDK's buildInboundUserContextPrefix renders these as structured
   //    JSON blocks; earlier SDK versions simply ignore unknown fields.
-  const threadHistoryKey = threadScopedKey(dc.ctx.chatId, dc.isThread ? dc.ctx.threadId : undefined);
-  const inboundHistory =
-    dc.isGroup && params.chatHistories && params.historyLimit > 0
-      ? (params.chatHistories.get(threadHistoryKey) ?? []).map((entry) => ({
-          sender: entry.sender,
-          body: entry.body,
-          timestamp: entry.timestamp ?? Date.now(),
-        }))
+  const pendingHistory =
+    historyKey && params.chatHistories && params.historyLimit > 0
+      ? [...(params.chatHistories.get(historyKey) ?? [])]
       : undefined;
+  const inboundHistory = pendingHistory?.map((entry) => ({
+    sender: entry.sender,
+    body: entry.body,
+    timestamp: entry.timestamp ?? Date.now(),
+  }));
 
   // 8. Build inbound context payload
   const isCommentFlow = isCommentTarget(dc.ctx.chatId);
@@ -622,7 +630,7 @@ export async function dispatchToAgent(params: {
       routing,
       params.chatHistories,
       historyKey,
-      params.historyLimit,
+      pendingHistory,
       params.replyToMessageId,
       skillFilter,
       params.skipTyping,

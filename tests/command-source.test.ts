@@ -20,6 +20,16 @@ function event(kind: 'text' | 'post', content: unknown): FeishuMessageEvent {
 }
 
 describe('Feishu sender command text', () => {
+  it.each([
+    ['@_user_1: /status', '/status'],
+    ['@_user_1，/new', '/new'],
+    ['@_user_2: /status', ': /status'],
+    ['hello @_user_1: /status', 'hello  : /status'],
+  ])('projects %s using the leading bot mention rule', async (text, commandText) => {
+    const parsed = await parseMessageEvent(event('text', { text }), 'ou_bot');
+    expect(parsed.commandText).toBe(commandText);
+  });
+
   it('excludes native mention names and keeps the sender’s original line breaks', async () => {
     const parsed = await parseMessageEvent(event('text', { text: '@_user_1 /status\n@_user_2 Note' }), 'ou_bot');
     expect(parsed.content).toContain('@Member Name');

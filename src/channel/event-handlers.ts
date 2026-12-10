@@ -17,6 +17,8 @@ import type {
   FeishuVcMeetingInvitedEvent,
 } from '../messaging/types';
 import { handleFeishuMessage } from '../messaging/inbound/handler';
+import { checkMessageGate } from '../messaging/inbound/gate';
+import { parseMessageEvent } from '../messaging/inbound/parse';
 import { handleFeishuReaction, resolveReactionContext } from '../messaging/inbound/reaction-handler';
 import { handleFeishuCommentEvent } from '../messaging/inbound/comment-handler';
 import { handleFeishuVcMeetingInvited } from '../messaging/inbound/vc-meeting-invited-handler';
@@ -73,6 +75,22 @@ function isEventOwnershipValid(ctx: MonitorContext, data: unknown): boolean {
 // Message handler
 // ---------------------------------------------------------------------------
 
+async function canStopGroupTurn(ctx: MonitorContext, event: FeishuMessageEvent): Promise<boolean> {
+  const { account, botOpenId } = ctx.lark;
+  const accountFeishuCfg = account.config;
+  const message = await parseMessageEvent(event, botOpenId);
+  const gate = await checkMessageGate({
+    ctx: message,
+    account,
+    accountFeishuCfg,
+    accountScopedCfg: { ...ctx.cfg, channels: { ...ctx.cfg.channels, feishu: accountFeishuCfg } },
+    log: ctx.log,
+    // An explicit stop may omit the mention, but the group and sender must be admitted.
+    mentionSatisfied: true,
+  });
+  return gate.allowed;
+}
+
 export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Promise<void> {
   if (!isEventOwnershipValid(ctx, data)) return;
   const { accountId, log, error } = ctx;
@@ -109,7 +127,7 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
       return;
     }
 
-    const enqueueMessage = (canonicalThreadId?: string) => {
+    const enqueueMessage = async (canonicalThreadId?: string) => {
       const threadId = canonicalThreadId || event.message?.root_id || undefined;
       const routedEvent = canonicalThreadId && !event.message.thread_id
         ? { ...event, message: { ...event.message, thread_id: canonicalThreadId } }
@@ -125,11 +143,19 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
         const queueKey = buildQueueKey(accountId, chatId, threadId);
         const active = getActiveDispatcher(queueKey);
         if (active) {
-          log(`feishu[${accountId}]: abort fast-path triggered for chat ${chatId} (text="${abortText}")`);
-          active.abortController?.abort();
-          active.abortCard().catch((err) => {
-            error(`feishu[${accountId}]: abort fast-path abortCard failed: ${String(err)}`);
-          });
+          const allowed =
+            routedEvent.message.chat_type !== 'group' ||
+            await canStopGroupTurn(ctx, routedEvent).catch((err) => {
+              error(`feishu[${accountId}]: abort fast-path admission failed: ${String(err)}`);
+              return false;
+            });
+          if (allowed && getActiveDispatcher(queueKey) === active) {
+            log(`feishu[${accountId}]: abort fast-path triggered for chat ${chatId} (text="${abortText}")`);
+            active.abortController?.abort();
+            active.abortCard().catch((err) => {
+              error(`feishu[${accountId}]: abort fast-path abortCard failed: ${String(err)}`);
+            });
+          }
         }
       }
 
@@ -175,7 +201,7 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
         accountId,
         chatId: 'topic-resolution:' + chatId,
         task: async () => {
-          enqueueMessage(await resolveNativeTopicThreadId({
+          await enqueueMessage(await resolveNativeTopicThreadId({
             cfg: ctx.cfg,
             accountId,
             chatId,
@@ -190,7 +216,7 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
         error(`feishu[${accountId}]: error resolving message topic: ${String(err)}`);
       });
     } else {
-      enqueueMessage(event.message?.thread_id);
+      await enqueueMessage(event.message?.thread_id);
     }
   } catch (err) {
     error(`feishu[${accountId}]: error handling message: ${String(err)}`);
