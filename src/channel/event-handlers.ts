@@ -127,37 +127,40 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
       return;
     }
 
+    const abortText = extractRawTextFromEvent(event);
+    const isStop = Boolean(abortText && isLikelyAbortText(abortText));
+    const hydrateTopic = ctx.lark.account.config?.threadSession && event.message?.chat_type === 'group';
+
+    const stopActiveTurn = async (threadId?: string) => {
+      const queueKey = buildQueueKey(accountId, chatId, threadId);
+      const active = getActiveDispatcher(queueKey);
+      if (!active) return;
+      const allowed =
+        event.message.chat_type !== 'group' ||
+        await canStopGroupTurn(ctx, event).catch((err) => {
+          error(`feishu[${accountId}]: abort fast-path admission failed: ${String(err)}`);
+          return false;
+        });
+      if (!allowed || getActiveDispatcher(queueKey) !== active) return;
+      log(`feishu[${accountId}]: abort fast-path triggered for chat ${chatId} (text="${abortText}")`);
+      active.abortController?.abort();
+      active.abortCard().catch((err) => {
+        error(`feishu[${accountId}]: abort fast-path abortCard failed: ${String(err)}`);
+      });
+    };
+
+    // A provider-supplied topic ID is already authoritative for the stop path.
+    // Only the stop signal may overtake a pending topic lookup.
+    const earlyStop = isStop && hydrateTopic && event.message.thread_id
+      ? stopActiveTurn(event.message.thread_id)
+      : undefined;
+
     const enqueueMessage = async (canonicalThreadId?: string) => {
       const threadId = canonicalThreadId || event.message?.root_id || undefined;
       const routedEvent = canonicalThreadId && !event.message.thread_id
         ? { ...event, message: { ...event.message, thread_id: canonicalThreadId } }
         : event;
-
-      // ---- Abort fast-path ----
-      // If the message looks like an abort trigger and there is an active
-      // reply dispatcher for this chat, fire abortCard() immediately
-      // (before the message enters the serial queue) so the streaming
-      // card is terminated without waiting for the current task.
-      const abortText = extractRawTextFromEvent(event);
-      if (abortText && isLikelyAbortText(abortText)) {
-        const queueKey = buildQueueKey(accountId, chatId, threadId);
-        const active = getActiveDispatcher(queueKey);
-        if (active) {
-          const allowed =
-            routedEvent.message.chat_type !== 'group' ||
-            await canStopGroupTurn(ctx, routedEvent).catch((err) => {
-              error(`feishu[${accountId}]: abort fast-path admission failed: ${String(err)}`);
-              return false;
-            });
-          if (allowed && getActiveDispatcher(queueKey) === active) {
-            log(`feishu[${accountId}]: abort fast-path triggered for chat ${chatId} (text="${abortText}")`);
-            active.abortController?.abort();
-            active.abortCard().catch((err) => {
-              error(`feishu[${accountId}]: abort fast-path abortCard failed: ${String(err)}`);
-            });
-          }
-        }
-      }
+      if (isStop) await (earlyStop ?? stopActiveTurn(threadId));
 
       const { status } = enqueueFeishuChatTask({
         accountId,
@@ -194,7 +197,7 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
       log(`feishu[${accountId}]: message ${msgId} in chat ${chatId}${threadId ? ` thread ${threadId}` : ''} — ${status}`);
     };
 
-    if (ctx.lark.account.config?.threadSession && event.message?.chat_type === 'group') {
+    if (hydrateTopic) {
       // Resolve canonical topic identity in receive order. A cached thread_id
       // must not skip ahead of a preceding quote reply awaiting hydration.
       const { promise } = enqueueFeishuChatTask({
