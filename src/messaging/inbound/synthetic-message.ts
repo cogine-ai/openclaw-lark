@@ -10,8 +10,10 @@
 
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/core';
 import { enqueueFeishuChatTask } from '../../channel/chat-queue';
+import { getLarkAccount } from '../../core/accounts';
 import { withTicket } from '../../core/lark-ticket';
 import { getInboundHandler } from './handler-registry';
+import { resolveNativeTopicThreadId } from './topic-thread';
 
 export async function dispatchSyntheticTextMessage(params: {
   cfg: OpenClawConfig;
@@ -46,12 +48,25 @@ export async function dispatchSyntheticTextMessage(params: {
     syntheticMessageId,
     replyToMessageId,
     chatType,
-    threadId,
+    threadId: suppliedThreadId,
     runtime,
     forceMention = true,
     shouldDispatch,
     cardActionGate,
   } = params;
+
+  const threadId = suppliedThreadId ?? (
+    chatType === 'group'
+      ? await resolveNativeTopicThreadId({
+          cfg,
+          accountId,
+          chatId,
+          chatType,
+          messageId: replyToMessageId,
+          threadSession: getLarkAccount(cfg, accountId).config?.threadSession,
+        })
+      : undefined
+  );
 
   const syntheticEvent = {
     sender: {

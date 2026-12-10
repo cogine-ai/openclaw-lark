@@ -6,12 +6,15 @@
  */
 
 import type { ContentConverterFn } from './types';
-import { resolveMentions } from './content-converter-helpers';
+import { projectCommandText, resolveMentions } from './content-converter-helpers';
 import { safeParse } from './utils';
 
 export const convertText: ContentConverterFn = (raw, ctx) => {
   const parsed = safeParse(raw) as { text?: string } | undefined;
-  const text = parsed?.text ?? raw;
-  const content = resolveMentions(text, ctx);
-  return { content, resources: [] };
+  const text = typeof parsed?.text === 'string' ? parsed.text : raw;
+  return {
+    content: resolveMentions(text, ctx),
+    commandText: projectCommandText(text, ctx),
+    resources: [],
+  };
 };

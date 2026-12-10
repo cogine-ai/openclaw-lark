@@ -18,6 +18,7 @@ import { getTicket } from '../core/lark-ticket';
 import { LarkClient } from '../core/lark-client';
 import { formatLarkError } from '../core/api-error';
 import { filterSensitiveScopes } from '../core/tool-scopes';
+import { assertUatEnabled, filterScopesByPolicy, resolveUatPolicy } from '../core/uat-policy';
 import { openPlatformDomain } from '../core/domains';
 import { larkLogger } from '../core/lark-logger';
 import { json, registerTool } from './oapi/helpers';
@@ -68,6 +69,8 @@ export function registerFeishuOAuthBatchAuthTool(api: OpenClawPluginApi): void {
           }
           const account = acct; // Now we know it's ConfiguredLarkAccount
           const { appId } = account;
+          const policy = resolveUatPolicy(account.config);
+          assertUatEnabled(policy, appId);
 
           // 1. 查询应用已开通的 user scope
           const sdk = LarkClient.fromAccount(account).sdk;
@@ -101,8 +104,16 @@ export function registerFeishuOAuthBatchAuthTool(api: OpenClawPluginApi): void {
             });
           }
 
-          // 3. 过滤掉敏感 scope
-          appScopes = filterSensitiveScopes(appScopes);
+          // 3. Apply the same policy as executeAuthorize before choosing a batch.
+          const { allowed, blocked } = filterScopesByPolicy(policy, filterSensitiveScopes(appScopes));
+          if (allowed.length === 0 && blocked.length > 0) {
+            return json({
+              error: 'uat_scope_blocked',
+              message: '用户访问令牌策略拒绝了本次请求的全部权限。',
+              blocked_scopes: blocked,
+            });
+          }
+          appScopes = allowed;
 
           // 4. 查询用户已授权的 scope
           const existing = await getStoredToken(appId, senderOpenId);
@@ -127,7 +138,7 @@ export function registerFeishuOAuthBatchAuthTool(api: OpenClawPluginApi): void {
           let batchInfo = '';
 
           if (missingScopes.length > MAX_SCOPES_PER_BATCH) {
-            // 分批授权：取前 50 个
+            // 分批授权：取前 100 个
             scopesToAuthorize = missingScopes.slice(0, MAX_SCOPES_PER_BATCH);
             const remainingCount = missingScopes.length - MAX_SCOPES_PER_BATCH;
             batchInfo =

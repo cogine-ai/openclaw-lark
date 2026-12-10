@@ -18,7 +18,9 @@ const {
 } = vi.hoisted(() => ({
   buildDispatchContextMock: vi.fn(),
   buildMessageBodyMock: vi.fn(() => 'message-body'),
-  buildEnvelopeWithHistoryMock: vi.fn(() => ({ combinedBody: 'combined-body', historyKey: undefined })),
+  buildEnvelopeWithHistoryMock: vi.fn<() => { combinedBody: string; historyKey?: string }>(
+    () => ({ combinedBody: 'combined-body', historyKey: undefined }),
+  ),
   buildBodyForAgentMock: vi.fn(() => 'body-for-agent'),
   buildInboundPayloadMock: vi.fn(() => ({ kind: 'ctx-payload' })),
   resolveToolUseDisplayConfigMock: vi.fn(),
@@ -118,6 +120,7 @@ vi.mock('../src/core/lark-ticket', () => ({
 
 import { dispatchToAgent } from '../src/messaging/inbound/dispatch';
 import { currentBotPeerContext } from '../src/messaging/outbound/bot-peer-context';
+import { registerActiveDispatcher } from '../src/channel/chat-queue';
 
 type HostDispatcher = ReturnType<typeof createReplyDispatcherWithTyping>['dispatcher'];
 let withReplyDispatcher: <T>(params: { dispatcher: HostDispatcher; run: () => Promise<T> }) => Promise<T>;
@@ -207,6 +210,7 @@ function createDispatcher() {
 beforeEach(() => {
   vi.clearAllMocks();
 
+  vi.mocked(registerActiveDispatcher).mockReturnValue(true);
   buildDispatchContextMock.mockReturnValue(createDispatchContext());
   resolveToolUseDisplayConfigMock.mockReturnValue({ showToolUse: true, showToolResultDetail: false, showFullPaths: false });
   createFeishuReplyDispatcherMock.mockReturnValue({
@@ -316,7 +320,7 @@ function useHostDispatcher(options: {
   return { ...host, markFullyComplete };
 }
 
-function dispatchOnce(dc = createDispatchContext()) {
+function dispatchOnce(dc = createDispatchContext(), options?: Partial<Parameters<typeof dispatchToAgent>[0]>) {
   buildDispatchContextMock.mockReturnValueOnce(dc);
   return dispatchToAgent({
     ctx: dc.ctx as never,
@@ -324,8 +328,50 @@ function dispatchOnce(dc = createDispatchContext()) {
     account: dc.account as never,
     accountScopedCfg: {} as never,
     historyLimit: 0,
+    ...options,
   });
 }
+
+describe('turn adoption', () => {
+  it.each([false, true])('retains deferred history until adoption (%s)', async (adopted) => {
+    const dc = createDispatchContext();
+    const previous = { sender: 'user', body: 'previous context', timestamp: 1 };
+    const next = { sender: 'user', body: 'new context', timestamp: 2 };
+    const entries = [previous];
+    const chatHistories = new Map([['thread-key', entries]]);
+    const releaseAdmission = vi.fn();
+    let lifecycle!: { onDeferred: () => void; onAdopted: () => void; onAbandoned?: () => void };
+    buildEnvelopeWithHistoryMock.mockReturnValueOnce({ combinedBody: 'combined-body', historyKey: 'thread-key' });
+    dispatchReplyFromConfigMock.mockImplementationOnce(async ({ replyOptions }) => {
+      lifecycle = replyOptions.turnAdoptionLifecycle;
+      lifecycle.onDeferred();
+      expect(releaseAdmission).toHaveBeenCalledOnce();
+      expect(chatHistories.get('thread-key')).toEqual([previous]);
+      entries.push(next);
+      return { queuedFinal: false, counts: { final: 0 } };
+    });
+
+    await dispatchOnce({ ...dc, isGroup: true }, { chatHistories, historyLimit: 5, releaseAdmission });
+    expect(chatHistories.get('thread-key')).toEqual([previous, next]);
+    if (adopted) lifecycle.onAdopted();
+    else lifecycle.onAbandoned?.();
+    expect(chatHistories.get('thread-key')).toEqual(adopted ? [next] : [previous, next]);
+  });
+
+  it('takes over a previous dispatcher when Core adopts a serialized turn', async () => {
+    const register = vi.mocked(registerActiveDispatcher).mockReturnValueOnce(false);
+    dispatchReplyFromConfigMock.mockImplementationOnce(async ({ replyOptions }) => {
+      expect(register.mock.calls).toHaveLength(1);
+      expect(startToolUseTraceRunMock).not.toHaveBeenCalled();
+      replyOptions.turnAdoptionLifecycle.onAdopted();
+      expect(register).toHaveBeenLastCalledWith('queue-key', register.mock.calls[0][1]);
+      expect(startToolUseTraceRunMock).toHaveBeenCalledOnce();
+      return { queuedFinal: false, counts: { final: 0 } };
+    });
+
+    await dispatchOnce();
+  });
+});
 
 describe('normal reply dispatcher settlement', () => {
   it('releases the host pending slot after a delivered final reply', async () => {

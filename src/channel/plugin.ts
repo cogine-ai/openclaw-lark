@@ -16,6 +16,7 @@ import { PAIRING_APPROVED_MESSAGE } from 'openclaw/plugin-sdk/channel-status';
 import type { LarkAccount } from '../core/types';
 import { getDefaultLarkAccountId, getLarkAccount, getLarkAccountIds } from '../core/accounts';
 import { feishuOutbound } from '../messaging/outbound/outbound';
+import { resolveFeishuOutboundSessionRoute } from '../messaging/outbound/session-route';
 import { feishuMessageActions } from '../messaging/outbound/actions';
 import { resolveFeishuGroupToolPolicy } from '../messaging/inbound/policy';
 import { LarkClient } from '../core/lark-client';
@@ -226,6 +227,7 @@ export const feishuPlugin: ChannelPlugin<LarkAccount> = {
 
   messaging: {
     normalizeTarget: (raw) => normalizeFeishuTarget(raw) ?? undefined,
+    resolveOutboundSessionRoute: resolveFeishuOutboundSessionRoute,
     targetResolver: {
       looksLikeId: looksLikeFeishuId,
       hint: '<chatId|user:openId|chat:chatId>',

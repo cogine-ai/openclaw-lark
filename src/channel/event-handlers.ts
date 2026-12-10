@@ -17,6 +17,8 @@ import type {
   FeishuVcMeetingInvitedEvent,
 } from '../messaging/types';
 import { handleFeishuMessage } from '../messaging/inbound/handler';
+import { checkMessageGate } from '../messaging/inbound/gate';
+import { parseMessageEvent } from '../messaging/inbound/parse';
 import { handleFeishuReaction, resolveReactionContext } from '../messaging/inbound/reaction-handler';
 import { handleFeishuCommentEvent } from '../messaging/inbound/comment-handler';
 import { handleFeishuVcMeetingInvited } from '../messaging/inbound/vc-meeting-invited-handler';
@@ -28,9 +30,10 @@ import { larkLogger } from '../core/lark-logger';
 import { handleCardAction } from '../tools/auto-auth';
 import { handleAskUserAction } from '../tools/ask-user-question';
 import { dispatchSyntheticTextMessage } from '../messaging/inbound/synthetic-message';
+import { resolveNativeTopicThreadId } from '../messaging/inbound/topic-thread';
 import { getChatInfo } from '../core/chat-info-cache';
 import { getMessageFeishu } from '../messaging/shared/message-lookup';
-import { buildQueueKey, enqueueFeishuChatTask, getActiveDispatcher, hasActiveTask } from './chat-queue';
+import { buildQueueKey, enqueueFeishuChatTask, getActiveDispatcher } from './chat-queue';
 import { extractRawTextFromEvent, isLikelyAbortText } from './abort-detect';
 import type { MonitorContext } from './types';
 import { dispatchFeishuPluginInteractiveHandler } from './interactive-dispatch';
@@ -72,6 +75,22 @@ function isEventOwnershipValid(ctx: MonitorContext, data: unknown): boolean {
 // Message handler
 // ---------------------------------------------------------------------------
 
+async function canStopGroupTurn(ctx: MonitorContext, event: FeishuMessageEvent): Promise<boolean> {
+  const { account, botOpenId } = ctx.lark;
+  const accountFeishuCfg = account.config;
+  const message = await parseMessageEvent(event, botOpenId);
+  const gate = await checkMessageGate({
+    ctx: message,
+    account,
+    accountFeishuCfg,
+    accountScopedCfg: { ...ctx.cfg, channels: { ...ctx.cfg.channels, feishu: accountFeishuCfg } },
+    log: ctx.log,
+    // An explicit stop may omit the mention, but the group and sender must be admitted.
+    mentionSatisfied: true,
+  });
+  return gate.allowed;
+}
+
 export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Promise<void> {
   if (!isEventOwnershipValid(ctx, data)) return;
   const { accountId, log, error } = ctx;
@@ -96,11 +115,6 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
 
     const msgId = event.message?.message_id ?? 'unknown';
     const chatId = event.message?.chat_id ?? '';
-    // In topic groups, reply events carry root_id but not thread_id.
-    // Use root_id as fallback so different topics get separate queue keys
-    // and can be processed in parallel.
-    const threadId = event.message?.thread_id || event.message?.root_id || undefined;
-
     // Dedup — skip duplicate messages (e.g. from WebSocket reconnects).
     if (!ctx.messageDedup.tryRecord(msgId, accountId)) {
       log(`feishu[${accountId}]: duplicate message ${msgId}, skipping`);
@@ -113,58 +127,100 @@ export async function handleMessageEvent(ctx: MonitorContext, data: unknown): Pr
       return;
     }
 
-    // ---- Abort fast-path ----
-    // If the message looks like an abort trigger and there is an active
-    // reply dispatcher for this chat, fire abortCard() immediately
-    // (before the message enters the serial queue) so the streaming
-    // card is terminated without waiting for the current task.
     const abortText = extractRawTextFromEvent(event);
-    if (abortText && isLikelyAbortText(abortText)) {
-      const queueKey = buildQueueKey(accountId, chatId, threadId);
-      if (hasActiveTask(queueKey)) {
-        const active = getActiveDispatcher(queueKey);
-        if (active) {
-          log(`feishu[${accountId}]: abort fast-path triggered for chat ${chatId} (text="${abortText}")`);
-          active.abortController?.abort();
-          active.abortCard().catch((err) => {
-            error(`feishu[${accountId}]: abort fast-path abortCard failed: ${String(err)}`);
-          });
-        }
-      }
-    }
+    const isStop = Boolean(abortText && isLikelyAbortText(abortText));
+    const hydrateTopic = ctx.lark.account.config?.threadSession && event.message?.chat_type === 'group';
 
-    const { status } = enqueueFeishuChatTask({
-      accountId,
-      chatId,
-      threadId,
-      task: async () => {
-        try {
-          await withTicket(
-            {
-              messageId: msgId,
-              chatId,
-              accountId,
-              startTime: Date.now(),
-              senderOpenId: event.sender?.sender_id?.open_id || '',
-              chatType: (event.message?.chat_type as 'p2p' | 'group') || undefined,
-              threadId,
-            },
-            () =>
-              handleFeishuMessage({
-                cfg: ctx.cfg,
-                event,
-                botOpenId: ctx.lark.botOpenId,
-                runtime: ctx.runtime,
-                chatHistories: ctx.chatHistories,
+    const stopActiveTurn = async (threadId?: string) => {
+      const queueKey = buildQueueKey(accountId, chatId, threadId);
+      const active = getActiveDispatcher(queueKey);
+      if (!active) return;
+      const allowed =
+        event.message.chat_type !== 'group' ||
+        await canStopGroupTurn(ctx, event).catch((err) => {
+          error(`feishu[${accountId}]: abort fast-path admission failed: ${String(err)}`);
+          return false;
+        });
+      if (!allowed || getActiveDispatcher(queueKey) !== active) return;
+      log(`feishu[${accountId}]: abort fast-path triggered for chat ${chatId} (text="${abortText}")`);
+      active.abortController?.abort();
+      active.abortCard().catch((err) => {
+        error(`feishu[${accountId}]: abort fast-path abortCard failed: ${String(err)}`);
+      });
+    };
+
+    // A provider-supplied topic ID is already authoritative for the stop path.
+    // Only the stop signal may overtake a pending topic lookup.
+    const earlyStop = isStop && hydrateTopic && event.message.thread_id
+      ? stopActiveTurn(event.message.thread_id)
+      : undefined;
+
+    const enqueueMessage = async (canonicalThreadId?: string) => {
+      const threadId = canonicalThreadId || event.message?.root_id || undefined;
+      const routedEvent = canonicalThreadId && !event.message.thread_id
+        ? { ...event, message: { ...event.message, thread_id: canonicalThreadId } }
+        : event;
+      if (isStop) await (earlyStop ?? stopActiveTurn(threadId));
+
+      const { status } = enqueueFeishuChatTask({
+        accountId,
+        chatId,
+        threadId,
+        task: async (releaseAdmission) => {
+          try {
+            await withTicket(
+              {
+                messageId: msgId,
+                chatId,
                 accountId,
-              }),
-          );
-        } catch (err) {
-          error(`feishu[${accountId}]: error handling message: ${String(err)}`);
-        }
-      },
-    });
-    log(`feishu[${accountId}]: message ${msgId} in chat ${chatId}${threadId ? ` thread ${threadId}` : ''} — ${status}`);
+                startTime: Date.now(),
+                senderOpenId: event.sender?.sender_id?.open_id || '',
+                chatType: (event.message?.chat_type as 'p2p' | 'group') || undefined,
+                threadId,
+              },
+              () =>
+                handleFeishuMessage({
+                  cfg: ctx.cfg,
+                  event: routedEvent,
+                  botOpenId: ctx.lark.botOpenId,
+                  runtime: ctx.runtime,
+                  chatHistories: ctx.chatHistories,
+                  accountId,
+                  releaseAdmission,
+                }),
+            );
+          } catch (err) {
+            error(`feishu[${accountId}]: error handling message: ${String(err)}`);
+          }
+        },
+      });
+      log(`feishu[${accountId}]: message ${msgId} in chat ${chatId}${threadId ? ` thread ${threadId}` : ''} — ${status}`);
+    };
+
+    if (hydrateTopic) {
+      // Resolve canonical topic identity in receive order. A cached thread_id
+      // must not skip ahead of a preceding quote reply awaiting hydration.
+      const { promise } = enqueueFeishuChatTask({
+        accountId,
+        chatId: 'topic-resolution:' + chatId,
+        task: async () => {
+          await enqueueMessage(await resolveNativeTopicThreadId({
+            cfg: ctx.cfg,
+            accountId,
+            chatId,
+            chatType: event.message.chat_type,
+            messageId: msgId,
+            threadId: event.message.thread_id,
+            threadSession: true,
+          }));
+        },
+      });
+      void promise.catch((err) => {
+        error(`feishu[${accountId}]: error resolving message topic: ${String(err)}`);
+      });
+    } else {
+      await enqueueMessage(event.message?.thread_id);
+    }
   } catch (err) {
     error(`feishu[${accountId}]: error handling message: ${String(err)}`);
   }

@@ -84,8 +84,28 @@ interface TerminalCardContentInput {
 // StreamingCardController
 // ---------------------------------------------------------------------------
 
-/** 从会话条目提取页脚指标；只要存在任一指标字段即返回，否则返回 undefined。 */
-function extractFooterSessionMetrics(entry: Record<string, unknown>): FooterSessionMetrics | undefined {
+/**
+ * 从会话条目提取页脚指标；只要存在任一指标字段即返回，否则返回 undefined。
+ *
+ * 模型名取数（2026.10.17）：限流回退生效期间，核心把实际生效模型写入
+ * `entry.fallbackNotice.activeModel`（`entry.model` 保持会话选定模型，避免一次
+ * 429 永久改写用户配置）。页脚优先展示实际生效模型，与「Model switched …」
+ * 提示文案保持一致；仅 `kind === "active"` 时启用，回退结束后核心清除该字段，
+ * 页脚自动回到 `entry.model`。旧核心无该字段时行为不变。
+ */
+export function extractFooterSessionMetrics(entry: Record<string, unknown>): FooterSessionMetrics | undefined {
+  const fallbackNotice = entry.fallbackNotice;
+  const fallback =
+    fallbackNotice != null && typeof fallbackNotice === 'object' && !Array.isArray(fallbackNotice)
+      ? (fallbackNotice as { kind?: unknown; activeModel?: unknown })
+      : undefined;
+  const activeModel =
+    fallback?.kind === 'active' &&
+    typeof fallback.activeModel === 'string' &&
+    fallback.activeModel.trim().length > 0
+      ? fallback.activeModel.trim()
+      : undefined;
+
   const metrics: FooterSessionMetrics = {
     inputTokens: typeof entry.inputTokens === 'number' ? entry.inputTokens : undefined,
     outputTokens: typeof entry.outputTokens === 'number' ? entry.outputTokens : undefined,
@@ -94,7 +114,7 @@ function extractFooterSessionMetrics(entry: Record<string, unknown>): FooterSess
     totalTokens: typeof entry.totalTokens === 'number' ? entry.totalTokens : undefined,
     totalTokensFresh: typeof entry.totalTokensFresh === 'boolean' ? entry.totalTokensFresh : undefined,
     contextTokens: typeof entry.contextTokens === 'number' ? entry.contextTokens : undefined,
-    model: typeof entry.model === 'string' ? entry.model : undefined,
+    model: activeModel ?? (typeof entry.model === 'string' ? entry.model : undefined),
   };
   const hasAny = Object.values(metrics).some((v) => v !== undefined);
   return hasAny ? metrics : undefined;
@@ -125,6 +145,8 @@ export class StreamingCardController {
     lastPartialText: '',
     lastFlushedText: '',
   };
+  private readonly streamedMessages: string[] = [];
+  private sawAssistantMessageStart = false;
 
   private reasoning: ReasoningState = {
     accumulatedReasoningText: '',
@@ -467,12 +489,19 @@ export class StreamingCardController {
 
   private computeToolUseDisplay(): ToolUseDisplayResult | null {
     if (!this.shouldDisplayToolUse) return null;
-    const traceSteps = getToolUseTraceSteps(this.deps.sessionKey);
+    const traceSteps = this.deps.getToolUseTrace
+      ? this.deps.getToolUseTrace()?.getSteps()
+      : getToolUseTraceSteps(this.deps.sessionKey);
     return normalizeToolUseDisplay({
       traceSteps,
       showFullPaths: this.deps.toolUseDisplay.showFullPaths,
       showResultDetails: this.deps.toolUseDisplay.showToolResultDetails,
     });
+  }
+
+  private clearToolUseTrace(): void {
+    if (this.deps.getToolUseTrace) this.deps.getToolUseTrace()?.clear();
+    else clearToolUseTraceRun(this.deps.sessionKey);
   }
 
   private get visibleToolUseElapsedMs(): number | undefined {
@@ -537,7 +566,7 @@ export class StreamingCardController {
     this.disposeShutdownHook?.();
     this.disposeShutdownHook = null;
     if (this.phase === 'terminated' || this.phase === 'creation_failed') {
-      clearToolUseTraceRun(this.deps.sessionKey);
+      this.clearToolUseTrace();
     }
   }
 
@@ -565,7 +594,7 @@ export class StreamingCardController {
    * Accumulates text from the SDK's deliver callbacks to build the
    * authoritative "completedText" for the final card.
    */
-  async onDeliver(payload: ReplyPayload): Promise<void> {
+  async onDeliver(payload: ReplyPayload, isFinal = false): Promise<void> {
     if (!this.shouldProceed('onDeliver')) return;
 
     const text = payload.text ?? '';
@@ -597,8 +626,18 @@ export class StreamingCardController {
     }
     const answerText = split.answerText ?? text;
 
-    // 累积 deliver 文本用于最终卡片
-    this.text.completedText += (this.text.completedText ? '\n\n' : '') + answerText;
+    // Core does not include a message index in the streaming callbacks. Keep
+    // earlier streamed prose when the final matches one visible message exactly.
+    let prefix = this.text.completedText;
+    if (!prefix && isFinal && !payload.isError && this.sawAssistantMessageStart) {
+      const messages = [...this.streamedMessages, this.text.lastPartialText];
+      const normalized = messages.map((message) => message.trim());
+      const match = normalized.indexOf(answerText.trim());
+      if (match > 0 && match === normalized.lastIndexOf(answerText.trim())) {
+        prefix = messages.slice(0, match).join('\n\n');
+      }
+    }
+    this.text.completedText = prefix ? `${prefix}\n\n${answerText}` : answerText;
 
     // 没有流式数据时，用 deliver 文本显示在卡片上
     if (!this.text.lastPartialText && !this.text.streamingPrefix) {
@@ -660,6 +699,14 @@ export class StreamingCardController {
     await this.throttledCardUpdate();
   }
 
+  onAssistantMessageStart(): void {
+    this.sawAssistantMessageStart = true;
+    if (!this.text.lastPartialText) return;
+    this.streamedMessages.push(this.text.lastPartialText);
+    this.text.streamingPrefix = this.text.accumulatedText;
+    this.text.lastPartialText = '';
+  }
+
   async onPartialReply(payload: ReplyPayload): Promise<void> {
     if (!this.shouldProceed('onPartialReply')) return;
 
@@ -678,7 +725,7 @@ export class StreamingCardController {
     }
     const text = split.answerText ?? stripReasoningTags(rawText);
     log.debug('onPartialReply', { len: text.length });
-    if (!text) return;
+    if (!text || SILENT_REPLY_TOKEN.startsWith(text.trim())) return;
 
     this.captureToolUseElapsed();
     if (!this.reasoning.reasoningStartTime) {
@@ -692,17 +739,11 @@ export class StreamingCardController {
     }
 
     // 检测回复边界：文本长度缩短 → 新回复开始
-    if (this.text.lastPartialText && text.length < this.text.lastPartialText.length) {
+    if (!this.sawAssistantMessageStart && this.text.lastPartialText && text.length < this.text.lastPartialText.length) {
       this.text.streamingPrefix += (this.text.streamingPrefix ? '\n\n' : '') + this.text.lastPartialText;
     }
     this.text.lastPartialText = text;
     this.text.accumulatedText = this.text.streamingPrefix ? this.text.streamingPrefix + '\n\n' + text : text;
-
-    // NO_REPLY 缓冲
-    if (!this.text.streamingPrefix && SILENT_REPLY_TOKEN.startsWith(this.text.accumulatedText.trim())) {
-      log.debug('onPartialReply: buffering NO_REPLY prefix');
-      return;
-    }
 
     await this.ensureCardCreated();
     if (!this.shouldProceed('onPartialReply.postCreate')) return;
@@ -790,7 +831,7 @@ export class StreamingCardController {
     } catch {
       // Ignore update failures during error handling
     } finally {
-      clearToolUseTraceRun(this.deps.sessionKey);
+      this.clearToolUseTrace();
     }
   }
 
@@ -919,7 +960,7 @@ export class StreamingCardController {
     } catch (err) {
       log.warn('final card update failed', { error: String(err) });
     } finally {
-      clearToolUseTraceRun(this.deps.sessionKey);
+      this.clearToolUseTrace();
     }
   }
 
@@ -1050,7 +1091,7 @@ export class StreamingCardController {
     } catch (err) {
       log.warn('abortCard failed', { error: String(err) });
     } finally {
-      clearToolUseTraceRun(this.deps.sessionKey);
+      this.clearToolUseTrace();
     }
   }
 

@@ -109,7 +109,7 @@ export async function dispatchSystemCommand(
   replyToMessageId?: string,
 ): Promise<void> {
   let delivered = false;
-  const suppressToolDetails = isLifecycleSessionCommand(dc.ctx.content);
+  const suppressToolDetails = isLifecycleSessionCommand(ctxPayload.CommandBody ?? dc.ctx.content);
 
   dc.log(
     `feishu[${dc.account.accountId}]: detected system command, using plain-text dispatch`,

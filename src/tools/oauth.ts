@@ -24,7 +24,7 @@ import { registerShutdownHook } from '../core/shutdown-hooks';
 import type { ConfiguredLarkAccount } from '../core/types';
 import { getLarkAccount } from '../core/accounts';
 import { OwnerAccessDeniedError, assertOwnerAccessStrict } from '../core/owner-policy';
-import { LarkClient } from '../core/lark-client';
+import { LarkClient, getResolvedConfig } from '../core/lark-client';
 import { runLarkBackgroundWork } from '../core/runtime-store';
 import { getAppGrantedScopes } from '../core/app-scope-checker';
 import type { LarkTicket } from '../core/lark-ticket';
@@ -35,6 +35,7 @@ const log = larkLogger('tools/oauth');
 import { formatLarkError } from '../core/api-error';
 import { pollDeviceToken, requestDeviceAuthorization } from '../core/device-flow';
 import { type StoredUAToken, getStoredToken, setStoredToken, tokenStatus } from '../core/token-store';
+import { assertScopesAllowed, assertUatEnabled, filterScopesByPolicy, resolveUatPolicy } from '../core/uat-policy';
 import { revokeUAT } from '../core/uat-client';
 import { createCardEntity, sendCardByCardId, updateCardKitCardForAuth } from '../card/cardkit';
 import { dispatchSyntheticTextMessage } from '../messaging/inbound/synthetic-message';
@@ -306,6 +307,18 @@ export async function executeAuthorize(
   } = params;
   const { appId, appSecret, brand, accountId } = account;
 
+  const policy = resolveUatPolicy(account.config);
+  assertUatEnabled(policy, appId);
+  const requested = scope.split(/\s+/).filter(Boolean);
+  const { allowed, blocked } = filterScopesByPolicy(policy, requested);
+  if (blocked.length > 0 && allowed.length === 0) {
+    return json({
+      error: 'uat_scope_blocked',
+      message: '用户访问令牌策略拒绝了本次请求的全部权限。',
+      blocked_scopes: blocked,
+    });
+  }
+
   // 0. Check if the user is the app owner (fail-close: 安全优先).
   const sdk = LarkClient.fromAccount(account).sdk;
   try {
@@ -322,7 +335,7 @@ export async function executeAuthorize(
   }
 
   // effectiveScope：可变 scope 变量，后续可能因 pendingFlow 合并而扩大
-  let effectiveScope = scope;
+  let effectiveScope = allowed.join(' ');
 
   // 1. Check if user already authorised + scope coverage.
   // forceAuth=true 时跳过缓存检查，直接发起新 Device Flow。
@@ -373,6 +386,9 @@ export async function executeAuthorize(
     }
   }
 
+  // Device authorization always requests offline_access.
+  assertScopesAllowed(policy, ['offline_access'], appId);
+
   // 2. Guard against duplicate in-flight flows for this user.
   const flowKey = `${appId}:${senderOpenId}`;
   const previousActiveFlow = activeFlows.get(flowKey);
@@ -400,8 +416,8 @@ export async function executeAuthorize(
         const oldScopes = oldFlow.scope.split(/\s+/).filter(Boolean);
         const newScopes = effectiveScope?.split(/\s+/).filter(Boolean) ?? [];
         const merged = new Set([...oldScopes, ...newScopes]);
-        effectiveScope = [...merged].join(' ');
-        log.info(`scope merge on reuse: [${[...merged].join(', ')}]`);
+        effectiveScope = filterScopesByPolicy(policy, [...merged]).allowed.join(' ');
+        log.info(`scope merge on reuse: [${effectiveScope}]`);
       }
 
       log.info(`same message, replacing flow for user=${senderOpenId}, app=${appId}, reusing cardId=${reuseCardId}`);
@@ -625,6 +641,28 @@ export async function executeAuthorize(
             return;
           }
           // ===== 身份校验通过，继续保存 token =====
+
+          const resolved = getResolvedConfig(cfg);
+          const currentAccount = resolved === cfg ? account : getLarkAccount(resolved, accountId);
+          if (
+            resolved !== cfg &&
+            (!currentAccount.enabled || currentAccount.appId !== appId || currentAccount.brand !== brand)
+          ) {
+            log.info('Feishu account changed while authorization was pending, discarding the grant');
+            return;
+          }
+          const currentPolicy = resolveUatPolicy(currentAccount.config);
+          const currentScopes = [...filteredScope.split(/\s+/).filter(Boolean), 'offline_access'];
+          if (!currentPolicy.enabled || filterScopesByPolicy(currentPolicy, currentScopes).blocked.length > 0) {
+            await updateCardKitCardForAuth({
+              cfg,
+              cardId,
+              card: buildAuthFailedCard('用户访问令牌策略已变更，该授权结果不会保存。'),
+              sequence: (currentFlow.sequence = ++seq),
+              accountId,
+            });
+            return;
+          }
 
           // Save token to Keychain.
           const now = Date.now();

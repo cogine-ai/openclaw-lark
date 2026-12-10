@@ -95,6 +95,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         replyToMessageId,
         replyInThread,
         toolUseDisplay,
+        getToolUseTrace: params.getToolUseTrace,
         resolvedFooter,
       })
     : null;
@@ -240,7 +241,10 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               await controller.onReasoningStream({ ...payload, text: controllerText });
               return;
             }
-            await controller.onDeliver({ ...payload, text: controllerText });
+            await controller.onDeliver(
+              { ...payload, text: controllerText },
+              meta?.kind === 'final',
+            );
             return;
           }
           // Card creation failed — fall through to static delivery
@@ -423,6 +427,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       ...(controller
         ? {
             onReasoningStream: (payload: ReplyPayload) => controller.onReasoningStream(payload),
+            onAssistantMessageStart: () => controller.onAssistantMessageStart(),
             onPartialReply: (payload: ReplyPayload) => controller.onPartialReply(payload),
             onToolStart: (payload: { name?: string; phase?: string }) => controller.onToolStart(payload),
           }

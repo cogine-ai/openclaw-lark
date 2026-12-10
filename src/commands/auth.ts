@@ -9,7 +9,7 @@
  */
 
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/core';
-import { triggerOnboarding } from '../tools/onboarding-auth';
+import { type OnboardingAuthResult, triggerOnboarding } from '../tools/onboarding-auth';
 import { getTicket } from '../core/lark-ticket';
 import { getLarkAccount } from '../core/accounts';
 import { LarkClient } from '../core/lark-client';
@@ -36,6 +36,10 @@ const T: Record<
     noUserScopes: string;
     allAuthorized: (count: number) => string;
     authSent: string;
+    authNotSent: string;
+    uatDisabled: string;
+    noEligibleScopes: string;
+    alreadyAuthorized: string;
   }
 > = {
   zh_cn: {
@@ -49,6 +53,10 @@ const T: Record<
     noUserScopes: '当前应用未开通任何用户级权限，无需授权。',
     allAuthorized: (count) => `✅ 您已授权所有可用权限（共 ${count} 个），无需重复授权。`,
     authSent: '✅ 已发送授权请求',
+    authNotSent: '❌ 授权请求未发送。请检查飞书应用和 Gateway 日志。',
+    uatDisabled: '当前账号的用户访问令牌（UAT）已禁用。',
+    noEligibleScopes: '当前用户访问令牌策略下没有可申请的权限。',
+    alreadyAuthorized: '✅ 当前可申请的权限均已授权，无需重复授权。',
   },
   en_us: {
     noIdentity: '❌ Unable to identify user. Please use this command in a Feishu conversation.',
@@ -62,6 +70,10 @@ const T: Record<
     allAuthorized: (count) =>
       `✅ You have authorized all available permissions (${count} total). No re-authorization needed.`,
     authSent: '✅ Authorization request sent',
+    authNotSent: '❌ Authorization request was not sent. Check the Feishu app and Gateway logs.',
+    uatDisabled: 'User access tokens (UAT) are disabled for this account.',
+    noEligibleScopes: 'The current user access token policy permits no scopes for this request.',
+    alreadyAuthorized: '✅ All eligible permissions are already authorized.',
   },
 };
 
@@ -77,7 +89,7 @@ type AuthResult =
   | { kind: 'missing_offline_access'; link: string }
   | { kind: 'no_user_scopes' }
   | { kind: 'all_authorized'; count: number }
-  | { kind: 'auth_sent' };
+  | { kind: OnboardingAuthResult };
 
 /**
  * Format an AuthResult into a locale-specific message string.
@@ -101,6 +113,14 @@ function formatAuthResult(result: AuthResult, locale: FeishuLocale): string {
       return t.allAuthorized(result.count);
     case 'auth_sent':
       return t.authSent;
+    case 'auth_not_sent':
+      return t.authNotSent;
+    case 'uat_disabled':
+      return t.uatDisabled;
+    case 'no_eligible_scopes':
+      return t.noEligibleScopes;
+    case 'already_authorized':
+      return t.alreadyAuthorized;
   }
 }
 
@@ -180,13 +200,13 @@ async function executeFeishuAuth(config: OpenClawConfig): Promise<AuthResult> {
   }
 
   // 调用 triggerOnboarding 执行批量授权（副作用，只执行一次）
-  await triggerOnboarding({
+  const kind = await triggerOnboarding({
     cfg: config,
     userOpenId: senderOpenId,
     accountId: ticket.accountId,
   });
 
-  return { kind: 'auth_sent' };
+  return { kind };
 }
 
 // ---------------------------------------------------------------------------

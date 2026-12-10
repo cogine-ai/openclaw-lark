@@ -43,15 +43,27 @@ const COMMAND_STRING_LIMIT = 4096;
 const PATH_STRING_LIMIT = 2048;
 const sessionTraces = new Map<string, SessionTraceState>();
 
-export function startToolUseTraceRun(sessionKey: string): void {
-  if (!sessionKey) return;
+export interface ToolUseTraceRun {
+  getSteps: () => ToolUseTraceStep[];
+  clear: () => void;
+}
+
+export function startToolUseTraceRun(sessionKey: string): ToolUseTraceRun | undefined {
+  if (!sessionKey) return undefined;
   pruneTraceStore();
-  sessionTraces.set(sessionKey, {
+  const state: SessionTraceState = {
     nextSeq: 1,
     updatedAt: Date.now(),
     steps: [],
     currentRunId: undefined,
-  });
+  };
+  sessionTraces.set(sessionKey, state);
+  return {
+    getSteps: () => readTraceSteps(state),
+    clear: () => {
+      if (sessionTraces.get(sessionKey) === state) sessionTraces.delete(sessionKey);
+    },
+  };
 }
 
 export function clearToolUseTraceRun(sessionKey: string): void {
@@ -170,6 +182,10 @@ export function getToolUseTraceSteps(sessionKey?: string): ToolUseTraceStep[] {
     sessionTraces.delete(sessionKey);
     return [];
   }
+  return readTraceSteps(state);
+}
+
+function readTraceSteps(state: SessionTraceState): ToolUseTraceStep[] {
   const now = Date.now();
   return state.steps.map((step) => {
     if (step.status === 'running' && now - step.startedAt > STEP_RUNNING_TIMEOUT_MS) {

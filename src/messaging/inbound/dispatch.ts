@@ -30,7 +30,7 @@ import {
   unregisterActiveDispatcher,
 } from '../../channel/chat-queue';
 import { resolveToolUseDisplayConfig } from '../../card/tool-use-config';
-import { clearToolUseTraceRun, startToolUseTraceRun } from '../../card/tool-use-trace-store';
+import { type ToolUseTraceRun, clearToolUseTraceRun, startToolUseTraceRun } from '../../card/tool-use-trace-store';
 import { isConversationStopIntent, isLikelyAbortText } from '../../channel/abort-detect';
 import { runWithBotPeerContext } from '../outbound/bot-peer-context';
 import { isCommentTarget } from '../../core/comment-target';
@@ -217,11 +217,12 @@ async function dispatchNormalMessage(
   routing: FeishuReplyRouting,
   chatHistories: Map<string, HistoryEntry[]> | undefined,
   historyKey: string | undefined,
-  historyLimit: number,
+  pendingHistory: HistoryEntry[] | undefined,
   replyToMessageId?: string,
   skillFilter?: string[],
   skipTyping?: boolean,
   botPeer?: BotPeerTarget,
+  releaseAdmission?: () => void,
 ): Promise<void> {
   // Synthetic targets (e.g. VC meeting-invited) have no real IM peer to
   // deliver replies to. Route them through the buffered block dispatcher
@@ -242,7 +243,7 @@ async function dispatchNormalMessage(
   // Abort messages should never create streaming cards — dispatch via the
   // plain-text system-command path so the SDK's abort handler can reply
   // without touching CardKit.
-  if (isLikelyAbortText(dc.ctx.content?.trim() ?? '')) {
+  if (isLikelyAbortText((dc.ctx.commandText ?? dc.ctx.content).trim())) {
     dc.log(`feishu[${dc.account.accountId}]: abort message detected, using plain-text dispatch`);
     log.info('abort message detected, using plain-text dispatch');
     await dispatchSystemCommand(dc, ctxPayload, replyToMessageId);
@@ -257,12 +258,7 @@ async function dispatchNormalMessage(
     sessionKey: effectiveSessionKey,
     body: dc.ctx.content,
   });
-  if (toolUseDisplay.showToolUse) {
-    startToolUseTraceRun(effectiveSessionKey);
-  } else {
-    clearToolUseTraceRun(effectiveSessionKey);
-  }
-
+  let toolUseTrace: ToolUseTraceRun | undefined;
   const { dispatcher, replyOptions, markDispatchIdle, markFullyComplete, abortCard } = createFeishuReplyDispatcher({
     cfg: dc.accountScopedCfg,
     agentId: dc.route.agentId,
@@ -275,6 +271,7 @@ async function dispatchNormalMessage(
     replyInThread: routing.replyInThread,
     threadId: routing.threadId,
     toolUseDisplay,
+    getToolUseTrace: () => toolUseTrace,
   });
 
   // Create an AbortController so the abort fast-path can cancel the
@@ -284,7 +281,27 @@ async function dispatchNormalMessage(
   // Register the active dispatcher so the monitor abort fast-path can
   // terminate the streaming card before this task completes.
   const queueKey = buildQueueKey(dc.account.accountId, dc.ctx.chatId, dc.ctx.threadId);
-  registerActiveDispatcher(queueKey, { abortCard, abortController });
+  const active = { abortCard, abortController };
+  let traceStarted = false;
+  const startTrace = () => {
+    if (traceStarted) return;
+    traceStarted = true;
+    if (toolUseDisplay.showToolUse) toolUseTrace = startToolUseTraceRun(effectiveSessionKey);
+    else clearToolUseTraceRun(effectiveSessionKey);
+  };
+  const registered = registerActiveDispatcher(queueKey, active, true);
+  if (registered) startTrace();
+
+  let historyFollowsAdoption = false;
+  const clearConsumedHistory = () => {
+    if (!historyKey || !chatHistories || !pendingHistory?.length) return;
+    const current = chatHistories.get(historyKey);
+    if (!current?.length) return;
+    // Later messages may have arrived while Core held the turn in its queue.
+    const consumed = new Set(pendingHistory);
+    chatHistories.set(historyKey, current.filter((entry) => !consumed.has(entry)));
+  };
+  let settled = false;
 
   dc.log(`feishu[${dc.account.accountId}]: dispatching to agent (session=${effectiveSessionKey})`);
   log.info(`dispatching to agent (session=${effectiveSessionKey})`);
@@ -311,6 +328,26 @@ async function dispatchNormalMessage(
           replyOptions: {
             ...replyOptions,
             abortSignal: abortController.signal,
+            ...((releaseAdmission || !registered) && {
+              turnAdoptionLifecycle: {
+                abortSignal: abortController.signal,
+                onAdopted: () => {
+                  historyFollowsAdoption = true;
+                  clearConsumedHistory();
+                  if (settled) return;
+                  registerActiveDispatcher(queueKey, active);
+                  startTrace();
+                  releaseAdmission?.();
+                },
+                onDeferred: () => {
+                  historyFollowsAdoption = true;
+                  releaseAdmission?.();
+                },
+                onAbandoned: () => {
+                  historyFollowsAdoption = true;
+                },
+              },
+            }),
             ...(skillFilter ? { skillFilter } : {}),
           },
         }),
@@ -320,19 +357,13 @@ async function dispatchNormalMessage(
     markFullyComplete();
     markDispatchIdle();
 
-    // Clean up consumed history entries
-    if (dc.isGroup && historyKey && chatHistories) {
-      clearHistoryEntriesIfEnabled({
-        historyMap: chatHistories,
-        historyKey,
-        limit: historyLimit,
-      });
-    }
+    if (!historyFollowsAdoption) clearConsumedHistory();
 
     dc.log(`feishu[${dc.account.accountId}]: dispatch complete (queuedFinal=${queuedFinal}, replies=${counts.final})`);
     log.info(`dispatch complete (replies=${counts.final}, elapsed=${ticketElapsed()}ms)`);
   } finally {
-    unregisterActiveDispatcher(queueKey);
+    settled = true;
+    unregisterActiveDispatcher(queueKey, active);
   }
 }
 
@@ -369,6 +400,8 @@ export async function dispatchToAgent(params: {
   skipTyping?: boolean;
   /** The receiving bot's own open_id, used for self-identity injection. */
   botOpenId?: string;
+  /** Free the Feishu ingress lane once Core has accepted the turn. */
+  releaseAdmission?: () => void;
 }): Promise<void> {
   // 1. Derive shared context (including route resolution + system event)
   const dc = buildDispatchContext(params);
@@ -431,18 +464,22 @@ export async function dispatchToAgent(params: {
   // 7. Build InboundHistory for SDK metadata injection (>= 2026.2.10).
   //    The SDK's buildInboundUserContextPrefix renders these as structured
   //    JSON blocks; earlier SDK versions simply ignore unknown fields.
-  const threadHistoryKey = threadScopedKey(dc.ctx.chatId, dc.isThread ? dc.ctx.threadId : undefined);
-  const inboundHistory =
-    dc.isGroup && params.chatHistories && params.historyLimit > 0
-      ? (params.chatHistories.get(threadHistoryKey) ?? []).map((entry) => ({
-          sender: entry.sender,
-          body: entry.body,
-          timestamp: entry.timestamp ?? Date.now(),
-        }))
+  const pendingHistory =
+    historyKey && params.chatHistories && params.historyLimit > 0
+      ? [...(params.chatHistories.get(historyKey) ?? [])]
       : undefined;
+  const inboundHistory = pendingHistory?.map((entry) => ({
+    sender: entry.sender,
+    body: entry.body,
+    timestamp: entry.timestamp ?? Date.now(),
+  }));
 
   // 8. Build inbound context payload
-  const isBareNewOrReset = /^\/(?:new|reset)\s*$/i.test((params.ctx.content ?? '').trim());
+  const isCommentFlow = isCommentTarget(dc.ctx.chatId);
+  const commandText = isCommentFlow || isSyntheticTarget(dc.ctx.chatId)
+    ? ''
+    : (params.ctx.commandText ?? params.ctx.content);
+  const isBareNewOrReset = /^\/(?:new|reset)\s*$/i.test(commandText.trim());
   const configuredGroupPrompt = dc.isGroup
     ? params.groupConfig?.systemPrompt?.trim() || params.defaultGroupConfig?.systemPrompt?.trim() || undefined
     : undefined;
@@ -463,8 +500,8 @@ export async function dispatchToAgent(params: {
   const ctxPayload = buildInboundPayload(dc, {
     body: combinedBody,
     bodyForAgent,
-    rawBody: params.ctx.content,
-    commandBody: params.ctx.content,
+    rawBody: commandText,
+    commandBody: commandText,
     originatingTo,
     senderName: params.ctx.senderName ?? params.ctx.senderId,
     senderId: params.ctx.senderId,
@@ -495,8 +532,7 @@ export async function dispatchToAgent(params: {
   //     Skipped for comment targets: comment text won't match /feishu_*
   //     patterns in practice, and sendCardFeishu/sendMessageFeishu can't
   //     deliver to comment:... targets.
-  const contentTrimmed = (params.ctx.content ?? '').trim();
-  const isCommentFlow = isCommentTarget(dc.ctx.chatId);
+  const contentTrimmed = commandText.trim();
   const isDoctorCommand = !isCommentFlow && /^\/feishu[_ ]doctor\s*$/i.test(contentTrimmed);
   const isAuthCommand = !isCommentFlow && /^\/feishu[_ ](?:auth|onboarding)\s*$/i.test(contentTrimmed);
   const isStartCommand = !isCommentFlow && /^\/feishu[_ ]start\s*$/i.test(contentTrimmed);
@@ -554,7 +590,7 @@ export async function dispatchToAgent(params: {
   //    Comment targets always go to normal dispatch — system command
   //    delivery uses sendMessageFeishu which can't reach comment threads.
   const isCommand = !isCommentFlow &&
-    dc.core.channel.commands.isControlCommandMessage(params.ctx.content, params.accountScopedCfg);
+    dc.core.channel.commands.isControlCommandMessage(commandText, params.accountScopedCfg);
 
   // Resolve per-group skill filter (per-group > default "*")
   const skillFilter = dc.isGroup ? (params.groupConfig?.skills ?? params.defaultGroupConfig?.skills) : undefined;
@@ -594,11 +630,12 @@ export async function dispatchToAgent(params: {
       routing,
       params.chatHistories,
       historyKey,
-      params.historyLimit,
+      pendingHistory,
       params.replyToMessageId,
       skillFilter,
       params.skipTyping,
       botPeer,
+      params.releaseAdmission,
     );
   }
 }

@@ -146,7 +146,7 @@ describe('reply-dispatcher tool_use mode', () => {
 
     expect(result.replyOptions).toHaveProperty('onReasoningStream');
     expect(result.replyOptions).not.toHaveProperty('onReasoningEnd');
-    expect(result.replyOptions).not.toHaveProperty('onAssistantMessageStart');
+    expect(result.replyOptions).toHaveProperty('onAssistantMessageStart');
     expect(result.replyOptions).toHaveProperty('onToolStart');
     expect((result.replyOptions.shouldEmitToolResult as (() => boolean))()).toBe(false);
     expect((result.replyOptions.shouldEmitToolOutput as (() => boolean))()).toBe(false);
