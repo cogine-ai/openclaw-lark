@@ -1,3 +1,4 @@
+import { resolveChannelGroupPolicy, resolveChannelGroupRequireMention } from 'openclaw/plugin-sdk/channel-policy';
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetChatQueueState, buildQueueKey, registerActiveDispatcher } from '../src/channel/chat-queue';
@@ -18,22 +19,26 @@ beforeEach(() => {
   setLarkRuntime({
     channel: {
       groups: {
-        resolveGroupPolicy: () => ({ allowed: true }),
-        resolveRequireMention: () => true,
+        resolveGroupPolicy: resolveChannelGroupPolicy,
+        resolveRequireMention: resolveChannelGroupRequireMention,
       },
     },
   } as unknown as Parameters<typeof setLarkRuntime>[0]);
 });
 
-function createTopicFixture() {
+function createTopicFixture(
+  policy: Record<string, unknown> = {
+    groupPolicy: 'allowlist',
+    groups: { oc_fixture: { allowFrom: ['ou_allowed'] } },
+  },
+) {
   const cfg: OpenClawConfig = {
     channels: {
       feishu: {
         appId: 'fixture-app',
         appSecret: 'fixture-secret',
         threadSession: true,
-        groupPolicy: 'allowlist',
-        groups: { oc_fixture: { allowFrom: ['ou_allowed'] } },
+        ...policy,
       },
     },
   };
@@ -77,6 +82,15 @@ describe('stop in a group topic', () => {
     await vi.waitFor(() => expect(handleFeishuMessage).toHaveBeenCalledOnce());
     expect(dispatcher.abortController.signal.aborted).toBe(allowed);
     expect(dispatcher.abortCard).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+
+  it('keeps a disabled topic running even when the chat ID is on a legacy list', async () => {
+    const { context, dispatcher } = createTopicFixture({ groupPolicy: 'disabled', groupAllowFrom: ['oc_fixture'] });
+    await handleMessageEvent(context, event('ou_allowed', '/stop', 'omt_fixture'));
+
+    await vi.waitFor(() => expect(handleFeishuMessage).toHaveBeenCalledOnce());
+    expect(dispatcher.abortController.signal.aborted).toBe(false);
+    expect(dispatcher.abortCard).not.toHaveBeenCalled();
   });
 
   it('stops a known topic while an earlier event is still resolving', async () => {

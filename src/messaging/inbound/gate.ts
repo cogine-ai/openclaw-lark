@@ -25,6 +25,10 @@
 
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/core';
 import type { HistoryEntry } from 'openclaw/plugin-sdk/reply-history';
+import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
+  resolveDefaultGroupPolicy,
+} from 'openclaw/plugin-sdk/runtime-group-policy';
 import type { MessageContext } from '../types';
 import type { FeishuConfig, FeishuGroupConfig, LarkAccount  } from '../../core/types';
 import { LarkClient } from '../../core/lark-client';
@@ -214,21 +218,27 @@ function resolveFeishuGroupAccess(params: {
   const groupConfig = resolveFeishuGroupConfig({ cfg: accountFeishuCfg, groupId: ctx.chatId });
   const defaultConfig = accountFeishuCfg?.groups?.['*'];
 
-  // SDK group-level policy (groupPolicy disabled / allowlist / open).
+  // Apply the shared default only to group admission, not to the separate sender policy.
+  const { groupPolicy } = resolveAllowlistProviderRuntimeGroupPolicy({
+    providerConfigPresent: accountScopedCfg?.channels?.feishu !== undefined,
+    groupPolicy: accountFeishuCfg?.groupPolicy,
+    defaultGroupPolicy: resolveDefaultGroupPolicy(accountScopedCfg ?? {}),
+  });
   const groupAccess = core.channel.groups.resolveGroupPolicy({
-    cfg: accountScopedCfg ?? {},
+    cfg: { channels: { feishu: { ...accountFeishuCfg, groupPolicy } } },
     channel: 'feishu',
     groupId: ctx.chatId,
     accountId: account.accountId,
     groupIdCaseInsensitive: true,
-    hasGroupAllowFrom: senderGroupAllowFrom.length > 0,
+    // The SDK's sender-only exception must not bypass a legacy group list.
+    hasGroupAllowFrom: senderGroupAllowFrom.length > 0 && legacyChatIds.length === 0,
   });
 
   let legacyGroupAdmit = false;
   if (!groupAccess.allowed) {
     const chatIdLower = ctx.chatId.toLowerCase();
     const legacyMatch = legacyChatIds.some((id) => String(id).toLowerCase() === chatIdLower);
-    if (!legacyMatch) {
+    if (groupPolicy === 'disabled' || !legacyMatch) {
       log(`feishu[${account.accountId}]: group ${ctx.chatId} blocked by group-level policy`);
       return {
         rejected: { allowed: false, reason: 'group_not_allowed' },

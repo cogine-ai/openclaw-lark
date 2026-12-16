@@ -191,7 +191,7 @@ export function splitLegacyGroupAllowFrom(rawGroupAllowFrom: Array<string | numb
  *
  * The precedence chain for `senderPolicy` is:
  *   per-group `groupPolicy` > default ("*") group `groupPolicy` >
- *   global `groupPolicy` > "open" (default).
+ *   account `groupPolicy` > "allowlist" when sender IDs exist, otherwise "open".
  *
  * The `senderAllowFrom` is the union of global (non-oc_) entries,
  * per-group entries, and default ("*") entries (when no per-group config).
@@ -207,14 +207,17 @@ export function resolveGroupSenderPolicyContext(params: {
 } {
   const { groupConfig, defaultConfig, accountFeishuCfg, senderGroupAllowFrom } = params;
 
-  const senderPolicy: 'open' | 'allowlist' | 'disabled' =
-    groupConfig?.groupPolicy ?? defaultConfig?.groupPolicy ?? accountFeishuCfg?.groupPolicy ?? 'open';
-
   const senderAllowFrom: Array<string | number> = [
     ...senderGroupAllowFrom,
     ...(groupConfig?.allowFrom ?? []),
     ...(!groupConfig && defaultConfig?.allowFrom ? defaultConfig.allowFrom : []),
   ];
+
+  const senderPolicy =
+    groupConfig?.groupPolicy ??
+    defaultConfig?.groupPolicy ??
+    accountFeishuCfg?.groupPolicy ??
+    (senderAllowFrom.length > 0 ? 'allowlist' : 'open');
 
   return { senderPolicy, senderAllowFrom };
 }
