@@ -1,3 +1,5 @@
+import { resolveChannelGroupPolicy, resolveChannelGroupRequireMention } from 'openclaw/plugin-sdk/channel-policy';
+import type { PluginRuntime } from 'openclaw/plugin-sdk/core';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FeishuConfigSchema } from '../src/core/config-schema';
 import type { MessageContext } from '../src/messaging/types';
@@ -327,38 +329,17 @@ describe('handleCardActionEvent — inject_prompt (handler boundary)', () => {
 // ---------------------------------------------------------------------------
 // Gate integration: a card click satisfies the mention requirement but must
 // still be subject to group admission + sender allowlists (Problem 2).
-// Uses the real checkMessageGate (mirrors gate-bot-sender.test.ts).
 // ---------------------------------------------------------------------------
 
 beforeAll(() => {
   setLarkRuntime({
     channel: {
       groups: {
-        resolveGroupPolicy: ({
-          cfg,
-          channel,
-          groupId,
-        }: {
-          cfg: { channels?: Record<string, { groupPolicy?: string; groups?: Record<string, unknown> }> };
-          channel: string;
-          groupId?: string | null;
-        }) => {
-          const ch = cfg.channels?.[channel] ?? {};
-          const groupPolicy = ch.groupPolicy;
-          const groups = ch.groups ?? {};
-          const hasGroups = Object.keys(groups).length > 0;
-          if (groupPolicy === 'disabled') return { allowed: false, allowlistEnabled: true };
-          if (hasGroups || groupPolicy === 'allowlist') {
-            const allowed = Boolean(groups[groupId ?? ''] || groups['*']);
-            return { allowed, allowlistEnabled: true };
-          }
-          return { allowed: true, allowlistEnabled: false };
-        },
-        resolveRequireMention: (): boolean => true,
+        resolveGroupPolicy: resolveChannelGroupPolicy,
+        resolveRequireMention: resolveChannelGroupRequireMention,
       },
     },
-
-  } as any);
+  } as PluginRuntime);
 });
 
 function makeGateCtx(overrides: Partial<MessageContext> = {}): MessageContext {
@@ -404,12 +385,16 @@ describe('checkMessageGate — mentionSatisfied (card action)', () => {
     expect(r.reason).toBe('no_mention');
   });
 
-  it('mentionSatisfied lets the same unmentioned click through', async () => {
+  it.each([
+    ['listed group', listedGroup],
+    ['case-insensitive group ID', FeishuConfigSchema.parse({ groups: { OC_1: {} } })],
+    ['sender-only list', FeishuConfigSchema.parse({ groupAllowFrom: ['ou_user'] })],
+  ] as const)('mentionSatisfied admits an unmentioned click for a %s', async (_, feishu) => {
     const r = await checkMessageGate({
       ctx: makeGateCtx(),
-      accountFeishuCfg: listedGroup,
+      accountFeishuCfg: feishu,
       account: gateAcct,
-      accountScopedCfg: { channels: { feishu: listedGroup } },
+      accountScopedCfg: { channels: { feishu } },
       log: () => {},
       mentionSatisfied: true,
     });

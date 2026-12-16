@@ -116,5 +116,8 @@ describe('Feishu group admission', () => {
       expect((await check(legacy, { ...options, defaults: 'disabled' })).reason).toBe('group_not_allowed');
     }
     expect((await check({ ...legacy, groups: { oc_test: { enabled: false } } })).reason).toBe('group_disabled');
+    const disabledSenders = { ...legacy, groups: { oc_test: { groupPolicy: 'disabled' } } };
+    expect((await check(disabledSenders)).reason).toBe('sender_not_allowed');
+    expect((await check(disabledSenders, { click: true })).reason).toBe('sender_not_allowed');
   });
 });
