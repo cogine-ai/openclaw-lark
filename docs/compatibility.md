@@ -4,6 +4,14 @@
 
 Source baseline: community v2026.10.10, commit `1e8816300787e250ef8bd0b9716ba93dcd19de46`; itself based on the official Lark plugin. The first pilot modified the distributed bundle (local version 2026.10.8-pilot.2). This repository ports that lifecycle fix into TypeScript; it does not commit machine-specific bundles or logs.
 
+## Group admission
+
+Group admission follows the account policy, then `channels.feishu.groupPolicy`, then `channels.defaults.groupPolicy`, with an `allowlist` fallback as in [OpenClaw #222042](https://github.com/openclaw/openclaw/pull/222042). A mention alone no longer admits an unlisted group by default.
+
+- To admit specific groups, list their chat IDs under `channels.feishu.groups`. With no explicit sender policy or sender list, members of those groups can still trigger the bot subject to mention settings. An explicit Feishu `groupPolicy: "allowlist"` continues to require a matching sender unless overridden for that group.
+- With no explicit sender policy, user IDs in `groupAllowFrom` or a group's `allowFrom` restrict human senders. A sender-only list works across groups. If an allowlist mixes legacy chat IDs and user IDs, both must match.
+- An effective `disabled` policy wins over legacy chat IDs. Explicit `open` and `groups["*"]` retain their previous behavior.
+
 ## OAuth continuation failure
 
 Device-flow polling outlives the initiating tool call. In the original implementation the unawaited polling Promise retains that tool's AsyncWorkScope. Core cleanup aborts the scope normally when the tool completes. After the user authorizes, the plugin saves the token and dispatches a synthetic auth-complete message into the original conversation, but its inherited signal is already aborted.

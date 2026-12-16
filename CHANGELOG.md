@@ -1,5 +1,10 @@
 # Changelog
 
+## Next release
+
+- Feishu now inherits `channels.defaults.groupPolicy` when no account or channel policy is set, falling back to `allowlist`. Groups relying on implicit open access need an explicit [group configuration](https://github.com/cogine-ai/openclaw-lark/blob/main/docs/compatibility.md#group-admission).
+- Enforce configured sender lists when sender policy is omitted. Legacy chat IDs in `groupAllowFrom` no longer override `disabled`.
+
 ## 2026.10.10-cogine.7
 
 - Use sender-authored text for Feishu command handling while retaining mention labels in the agent view.

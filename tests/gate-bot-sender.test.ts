@@ -81,13 +81,16 @@ const acct: LarkAccount = {
   config: {} as FeishuConfig,
 };
 
+// These sender/mention tests run in a group that has already been admitted.
+const openGroupDefaults = { groupPolicy: 'open' } as const;
+
 describe('checkMessageGate with bot sender', () => {
   it("defaults to 'mentions' in groups → unmentioned bot is dropped", async () => {
     const r = await checkMessageGate({
       ctx: makeCtx(),
       accountFeishuCfg: {} as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: {} } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: {} } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(false);
@@ -101,7 +104,7 @@ describe('checkMessageGate with bot sender', () => {
       }),
       accountFeishuCfg: {} as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: {} } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: {} } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(true);
@@ -123,7 +126,7 @@ describe('checkMessageGate with bot sender', () => {
       ctx: makeCtx(),
       accountFeishuCfg: { allowBots: false } as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: { allowBots: false } } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: { allowBots: false } } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(false);
@@ -135,7 +138,7 @@ describe('checkMessageGate with bot sender', () => {
       ctx: makeCtx({ mentions: [] }),
       accountFeishuCfg: { allowBots: 'mentions' } as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: { allowBots: 'mentions' } } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: { allowBots: 'mentions' } } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(false);
@@ -149,7 +152,7 @@ describe('checkMessageGate with bot sender', () => {
       }),
       accountFeishuCfg: { allowBots: 'mentions' } as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: { allowBots: 'mentions' } } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: { allowBots: 'mentions' } } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(true);
@@ -171,7 +174,7 @@ describe('checkMessageGate with bot sender', () => {
       ctx: makeCtx(),
       accountFeishuCfg: { allowBots: true } as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: { allowBots: true } } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: { allowBots: true } } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(true);
@@ -186,7 +189,7 @@ describe('checkMessageGate with bot sender', () => {
       } as unknown as FeishuConfig,
       account: acct,
       accountScopedCfg: {
-        channels: { feishu: { allowBots: true, requireMention: true } },
+        channels: { defaults: openGroupDefaults, feishu: { allowBots: true, requireMention: true } },
       } as never,
       log: () => {},
     });
@@ -199,7 +202,7 @@ describe('checkMessageGate with bot sender', () => {
       ctx: makeCtx(),  // empty mentions, no requireMention in cfg
       accountFeishuCfg: { allowBots: true } as FeishuConfig,
       account: acct,
-      accountScopedCfg: { channels: { feishu: { allowBots: true } } } as never,
+      accountScopedCfg: { channels: { defaults: openGroupDefaults, feishu: { allowBots: true } } } as never,
       log: () => {},
     });
     expect(r.allowed).toBe(true);

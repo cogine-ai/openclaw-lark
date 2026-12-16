@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { FeishuConfigSchema } from '../src/core/config-schema';
 import type { MessageContext } from '../src/messaging/types';
 import type { FeishuConfig, LarkAccount } from '../src/core/types';
 
@@ -388,13 +389,15 @@ const gateAcct: LarkAccount = {
   config: {} as FeishuConfig,
 };
 
+const listedGroup = FeishuConfigSchema.parse({ groups: { oc_1: {} } });
+
 describe('checkMessageGate — mentionSatisfied (card action)', () => {
   it('an unmentioned group message is dropped for no_mention', async () => {
     const r = await checkMessageGate({
       ctx: makeGateCtx(),
-      accountFeishuCfg: {} as FeishuConfig,
+      accountFeishuCfg: listedGroup,
       account: gateAcct,
-      accountScopedCfg: { channels: { feishu: {} } } as never,
+      accountScopedCfg: { channels: { feishu: listedGroup } },
       log: () => {},
     });
     expect(r.allowed).toBe(false);
@@ -404,9 +407,9 @@ describe('checkMessageGate — mentionSatisfied (card action)', () => {
   it('mentionSatisfied lets the same unmentioned click through', async () => {
     const r = await checkMessageGate({
       ctx: makeGateCtx(),
-      accountFeishuCfg: {} as FeishuConfig,
+      accountFeishuCfg: listedGroup,
       account: gateAcct,
-      accountScopedCfg: { channels: { feishu: {} } } as never,
+      accountScopedCfg: { channels: { feishu: listedGroup } },
       log: () => {},
       mentionSatisfied: true,
     });
@@ -416,7 +419,7 @@ describe('checkMessageGate — mentionSatisfied (card action)', () => {
   it('mentionSatisfied does NOT bypass group admission — disabled group still rejected', async () => {
     const r = await checkMessageGate({
       ctx: makeGateCtx(),
-      accountFeishuCfg: {} as FeishuConfig,
+      accountFeishuCfg: { groupPolicy: 'disabled' } as FeishuConfig,
       account: gateAcct,
       accountScopedCfg: { channels: { feishu: { groupPolicy: 'disabled' } } } as never,
       log: () => {},
